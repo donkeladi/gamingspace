@@ -1,3 +1,1355 @@
-<!doctype html><html lang="ms"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DS Simulator</title><style>
-*{box-sizing:border-box}body{margin:0;background:#0b1423;color:#e6edf7;font:16px system-ui}main{max-width:1100px;margin:auto;padding:24px}h1{font-size:clamp(30px,6vw,64px);letter-spacing:-2px;margin:12px 0;color:#e6c58b}small{color:#9aafc7}section{background:#152338;border:1px solid #30435c;border-radius:16px;padding:20px;margin:16px 0}button,input,select{font:inherit;padding:12px;border-radius:9px;border:1px solid #49617c;background:#20334c;color:white;margin:5px 0}button{cursor:pointer;background:#d8b77b;color:#17202c;font-weight:bold}button:disabled{opacity:.4}input,select{width:100%}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}.metric{background:#1c3047;padding:16px;border-radius:12px}.metric b{display:block;font-size:25px;color:#8ce2bb}p{line-height:1.5}#feed p{border-bottom:1px solid #30435c;padding:8px}a{color:#9ed1ff}#status{color:#e6c58b}.tag{font-size:12px;letter-spacing:3px}button{min-height:44px} [hidden]{display:none!important}</style><script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script><main><div class="tag">GAMINGSPACE / CORPORATE SIMULATION</div><h1>DS SIMULATOR</h1><small>One company. Different roles. One mission.</small><section id="home"><h2>Company lobby</h2><button id="host">Cipta syarikat / skrin utama</button><hr><input id="code" placeholder="Kod bilik"><input id="name" placeholder="Nama pemain" maxlength="24"><select id="role"></select><button id="join">Sertai melalui telefon</button><button id="demo">Demo solo</button></section><p id="status"></p><div id="game" hidden><section><small id="identity"></small><h2 id="clock"></h2><div id="metrics" class="grid"></div></section><section id="lobby"></section><section id="actions"></section><section><h3>Company activity</h3><div id="feed"></div></section></div></main><script>
-const $=x=>document.getElementById(x), roles=['CEO','HOD','Marketing','Host Live','Media','HR','Akaun','Admin','Warehouse'], wages=[8000,4500,3000,2200,2500,2800,3000,1800,1800];let state,peer,connection,clients=new Map(),me,host=false,demo=false,view;const rm=n=>'RM'+Math.round(n).toLocaleString('en-MY');roles.forEach(r=>$('role').add(new Option(r,r)));const params=new URLSearchParams(location.search);if(params.has('room'))$('code').value=params.get('room');function init(){return {cash:100000,revenue:0,cost:0,stock:500,day:1,minute:540,staff:[],requests:[],feed:[],creative:0,budget:0,running:false,code:Math.random().toString(36).slice(2,8).toUpperCase()}}function log(t){state.feed.unshift(t);state.feed=state.feed.slice(0,30)}function add(id,name,role){if(!roles.includes(role)||state.staff.some(p=>p.role===role)||state.staff.length>=9)return false;state.staff.push({id,name:String(name).slice(0,24),role,salary:wages[roles.indexOf(role)],tasks:0,leave:false});log(name+' menyertai sebagai '+role);return true}function snapshot(id){return {...state,staff:state.staff.map(p=>({id:p.id,name:p.name,role:p.role,tasks:p.tasks,leave:p.leave,...(p.id===id||state.staff.find(x=>x.id===id)?.role==='HR'||state.staff.find(x=>x.id===id)?.role==='CEO'||state.staff.find(x=>x.id===id)?.role==='Akaun'?{salary:p.salary}:{})})),requests:state.requests.filter(r=>r.kind!=='leave'||r.by===id||['HR','HOD','CEO'].includes(state.staff.find(x=>x.id===id)?.role))}}function sync(){render(snapshot(me));for(const [id,c] of clients)if(c.open)c.send({state:snapshot(id)})}function action(id,a){const p=state.staff.find(x=>x.id===id);if(!p||!state.running)return;const r=p.role;let q=state.requests.find(x=>x.id===a.id);if(a.type==='budget'&&r==='Marketing'&&!p.leave){state.requests.push({id:crypto.randomUUID(),kind:'budget',by:id,amount:3000,stage:'HOD'});log('Marketing memohon bajet RM3,000')}else if(a.type==='leave'&&!p.leave&&!state.requests.some(x=>x.kind==='leave'&&x.by===id&&x.stage!=='done')){state.requests.push({id:crypto.randomUUID(),kind:'leave',by:id,stage:'HR'});log('Permohonan cuti diterima')}else if(a.type==='approve'&&q&&q.stage===r){if(q.kind==='budget'){if(r==='HOD')q.stage='Akaun';else if(r==='Akaun')q.stage='CEO';else if(state.cash>=q.amount){state.cash-=q.amount;state.cost+=q.amount;state.budget+=q.amount;q.stage='done';log('CEO meluluskan bajet '+rm(q.amount))}else return}else{state.staff.find(x=>x.id===q.by).leave=true;q.stage='done';log('Cuti sehari diluluskan')}}else if(a.type==='reject'&&q&&q.stage===r){q.stage='done';log(r+' menolak permohonan')}else if(a.type==='work'&&!p.leave){if(r==='Media'){state.creative++;log('Media menghasilkan kandungan')}else if(r==='Host Live'||r==='Marketing'){let n=Math.min(state.stock,Math.floor(3+Math.random()*8+state.creative*2+(state.budget>0?5:0)));if(r==='Marketing'&&state.budget>0)state.budget=Math.max(0,state.budget-300);state.stock-=n;state.revenue+=n*59;state.cash+=n*59;state.cost+=n*22;log(r+' menjana '+n+' pesanan')}else if(r==='Warehouse'&&state.cash>=2200){state.cash-=2200;state.stock+=100;log('Warehouse restock 100 unit')}else log(r+' menyelesaikan tugasan');p.tasks++}sync()}function send(a){if(host)action(me,a);else connection?.send(a)}function button(t,fn,parent){let b=document.createElement('button');b.textContent=t;b.onclick=fn;parent.append(b);return b}function render(s){view=s;$('home').hidden=true;$('game').hidden=false;let p=s.staff.find(x=>x.id===me);$('identity').textContent=p?p.name+' / '+p.role:'COMPANY DISPLAY / '+s.code;$('clock').textContent='Hari '+s.day+' · '+String(Math.floor(s.minute/60)).padStart(2,'0')+':'+String(s.minute%60).padStart(2,'0');$('metrics').replaceChildren();for(const [k,v] of [['Jualan',rm(s.revenue)],['Untung simulasi',rm(s.revenue-s.cost)],['Tunai',rm(s.cash)],['Stok',s.stock],['Bajet iklan',rm(s.budget)]]){let d=document.createElement('div');d.className='metric';d.append(k);let b=document.createElement('b');b.textContent=v;d.append(b);$('metrics').append(d)}$('lobby').replaceChildren();if(host&&!demo){let link=document.createElement('a');link.href=location.href.split('?')[0]+'?room='+s.code;link.textContent='Pautan controller: '+s.code;$('lobby').append(link);button('Salin pautan',()=>navigator.clipboard.writeText(link.href),$('lobby'))}for(const x of s.staff){let d=document.createElement('p');d.textContent=x.role+' · '+x.name+' · '+(x.leave?'Cuti':x.tasks+' tugasan');$('lobby').append(d)}if(host&&!s.running)button('Mulakan operasi',()=>{state.running=true;sync()},$('lobby'));$('actions').replaceChildren();if(p&&s.running){if(p.salary){let d=document.createElement('p');d.textContent='Gaji asas: '+rm(p.salary);$('actions').append(d)}button('Laksanakan tugasan '+p.role,()=>send({type:'work'}),$('actions'));button('Mohon cuti sehari',()=>send({type:'leave'}),$('actions'));if(p.role==='Marketing')button('Mohon bajet RM3,000',()=>send({type:'budget'}),$('actions'));for(const q of s.requests.filter(x=>x.stage===p.role)){let d=document.createElement('p');d.textContent=q.kind==='budget'?'Bajet '+rm(q.amount):'Permohonan cuti';$('actions').append(d);button('Lulus',()=>send({type:'approve',id:q.id}),$('actions'));button('Tolak',()=>send({type:'reject',id:q.id}),$('actions'))}}if(demo){let sel=document.createElement('select');for(const x of s.staff)sel.add(new Option('Uji sebagai '+x.role,x.id));sel.value=me;sel.onchange=()=>{me=sel.value;sync()};$('actions').prepend(sel)}$('feed').replaceChildren();for(const t of s.feed){let d=document.createElement('p');d.textContent=t;$('feed').append(d)}}function timer(){setInterval(()=>{if(!state.running)return;state.minute+=15;if(state.minute>=1080){state.minute=540;state.day++;state.staff.forEach(p=>p.leave=false);if(state.day%20===1){let pay=state.staff.reduce((n,p)=>n+p.salary,0);state.cash-=pay;state.cost+=pay;log('Payroll asas: '+rm(pay))}}sync()},7500)}$('host').onclick=()=>{host=true;state=init();me='display';peer=new Peer('ds-sim-'+state.code);peer.on('open',()=>{sync();timer()});peer.on('error',e=>$('status').textContent=e.type);peer.on('connection',c=>{c.on('data',a=>{if(a.type==='join'){if(state.running||!add(c.peer,a.name,a.role)){c.send({error:'Jawatan sudah diisi atau operasi bermula'});return}clients.set(c.peer,c);sync()}else if(clients.has(c.peer))action(c.peer,a)});c.on('close',()=>clients.delete(c.peer))})};$('join').onclick=()=>{peer=new Peer();peer.on('open',id=>{me=id;connection=peer.connect('ds-sim-'+$('code').value.trim().toUpperCase());connection.on('open',()=>connection.send({type:'join',name:$('name').value||'Pemain',role:$('role').value}));connection.on('data',d=>{if(d.error)$('status').textContent=d.error;else render(d.state)});connection.on('close',()=>$('status').textContent='Sambungan terputus')});peer.on('error',e=>$('status').textContent=e.type)};$('demo').onclick=()=>{host=demo=true;state=init();roles.forEach((r,i)=>add('demo'+i,r,r));me='demo0';state.running=true;sync();timer()};</script></html>
+<!doctype html><html lang="ms"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101b23"><title>DS Simulator — Corporate Tycoon</title><style>
+:root{color-scheme:dark;--bg:#0d171e;--panel:#17252e;--line:#33464f;--ink:#f6f4ed;--muted:#a4b5bd;--gold:#edc47d;--mint:#75d7b4;--red:#f29c91}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 32% 0%,#28414b 0%,transparent 55%),var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;min-height:100vh}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:#23353e;color:var(--ink);border-radius:12px;padding:12px 16px;font-weight:650;transition:transform .16s,background .16s;min-height:44px}button:hover{background:#334a54;transform:translateY(-1px)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}button:disabled{opacity:.42;cursor:not-allowed;transform:none}.primary{background:var(--gold);color:#1e2525;border-color:var(--gold)}.primary:hover{background:#ffe2a7}.danger{color:var(--red)}.quiet{background:transparent}.wide{width:100%}input,select{width:100%;border:1px solid var(--line);border-radius:10px;background:#101b23;padding:13px;color:var(--ink)}label{display:block;color:var(--muted);font-size:12px;font-weight:650;margin:12px 0 5px}h1,h2,h3,p{margin:0}h1{font-size:clamp(51px,8vw,110px);font-weight:850;letter-spacing:-.075em;line-height:.95}h2{font-size:24px;letter-spacing:-.7px}h3{font-size:16px}p{color:var(--muted)}small{font-size:12px;color:var(--muted)}[hidden]{display:none!important}header{max-width:1600px;margin:auto;padding:16px 24px;border-bottom:1px solid #ffffff12;display:flex;justify-content:space-between;align-items:center;gap:8px}.logo{font-weight:850;letter-spacing:.07em;display:flex;align-items:center;gap:9px}.logo span{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--gold);color:#17252e;font-weight:900;letter-spacing:-2px}.tools{display:flex;gap:5px;align-items:center}.tools button{padding:8px 11px}.home{max-width:1350px;margin:0 auto;padding:34px 24px;display:grid;grid-template-columns:1.55fr 1fr;gap:24px;align-items:center}.eyebrow{color:var(--gold);font-size:12px;font-weight:700;letter-spacing:.16em;margin-bottom:14px}.hero h1 span{color:var(--gold)}.hero p{max-width:430px;margin:14px 0;font-size:19px}.art{position:relative;overflow:hidden;border:1px solid #78949a40;border-radius:20px;background:radial-gradient(ellipse at 50% 35%,#42636b,#172b34 65%,#102027);margin-top:24px}.art canvas{width:100%;display:block;aspect-ratio:16/10}.panel{background:linear-gradient(140deg,#1e313b,#14232c);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 14px 38px #0002}.entry h2{margin-bottom:8px}.entry p{font-size:14px;margin-bottom:16px}.entry .primary{margin-top:15px}.or{text-align:center;color:var(--muted);font-size:11px;margin:16px 0}.row{display:flex;align-items:center;justify-content:space-between;gap:10px}.row.wrap{flex-wrap:wrap}.stack{display:grid;gap:12px}.status{max-width:1350px;margin:0 auto;padding:0 24px;color:var(--gold);min-height:20px}#display{max-width:1600px;margin:auto;padding:16px 24px}.displaytop{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}.badge{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:50px;background:#2c4845;color:var(--mint);font-size:11px;font-weight:650}.badge.wait{background:#57482e;color:var(--gold)}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px}.metric{border:1px solid var(--line);background:#192b34;border-radius:12px;padding:13px;min-width:0}.metric small{display:block}.metric b{display:block;white-space:nowrap;font-size:clamp(18px,2.5vw,31px);font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums}.metric b.pos{color:var(--mint)}.displaygrid{display:grid;grid-template-columns:minmax(0,2.35fr) minmax(235px,1fr);gap:14px}.world{position:relative;background:radial-gradient(ellipse at 50% 30%,#41616a,#192d36 75%);border:1px solid #66848d55;overflow:hidden;border-radius:16px;min-height:340px}.world canvas{width:100%;display:block;aspect-ratio:16/9;touch-action:pan-y}.worldbar{position:absolute;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:start;gap:10px;pointer-events:none}.worldbar>*{pointer-events:auto}.worldbar div,.focus{background:#0b1720dd;border:1px solid #ffffff20;border-radius:9px;padding:8px 12px;font-size:12px}.worldbar button{min-height:30px;padding:5px 10px}.focus{position:absolute;bottom:12px;left:12px;right:12px;display:flex;justify-content:space-between;gap:9px;pointer-events:none}.focus b{color:var(--gold)}.side{display:grid;gap:12px;align-content:start}.side .panel{padding:15px}.dept{display:grid;grid-template-columns:1fr auto;gap:4px;margin-top:9px;font-size:12px}.bar{height:5px;background:#33464f;border-radius:99px;overflow:hidden;grid-column:1/-1}.bar i{display:block;height:100%;background:var(--mint);border-radius:99px;transition:width .4s}.feed{max-height:168px;overflow:auto;display:flex;flex-direction:column;gap:8px;margin-top:10px}.feed div{border-bottom:1px solid #ffffff12;padding-bottom:7px;font-size:12px;color:#c5d6df}.feed div:first-child{color:var(--gold)}.invite{display:flex;align-items:center;gap:18px;margin-top:12px}.invite canvas{width:116px;height:116px;background:white;border-radius:8px}.invite code{font-size:30px;font-weight:850;letter-spacing:4px;color:var(--gold)}.team{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:13px}.seat{background:#102029;border:1px solid #ffffff12;padding:8px;border-radius:8px;overflow:hidden}.seat b{display:block;font-size:12px}.seat small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.progress{height:6px;background:#30434b;border-radius:99px;overflow:hidden;margin:9px 0}.progress i{background:var(--gold);height:100%;display:block;transition:width .25s}.controller{max-width:495px;margin:0 auto;padding:16px 16px calc(92px + env(safe-area-inset-bottom))}.rolehead{display:flex;gap:12px;align-items:center;margin-bottom:15px}.av{width:48px;height:48px;display:grid;place-items:center;background:#d9b579;border-radius:14px;color:#15242a;font-size:22px;font-weight:800}.rolehead h2{line-height:1.1}.controller .metrics{grid-template-columns:repeat(2,1fr)}.controller .metric b{font-size:23px}.controller .panel{margin-bottom:12px}.taskhead{display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--gold);font-weight:700}.taskcard h2{font-size:25px}.taskcard p{margin:5px 0 14px}.steps{display:grid;gap:8px;margin:13px 0}.step{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--muted)}.check{display:grid;place-items:center;width:23px;height:23px;flex-shrink:0;border-radius:50%;border:1px solid #54636a}.step.active{color:var(--ink);font-weight:700}.step.active .check{background:var(--gold);border-color:var(--gold);color:#17252e}.step.done .check{background:#2c6150;color:var(--mint);border-color:#2c6150}.choice{display:block;width:100%;text-align:left;margin-top:8px}.choice.selected{border-color:var(--gold);background:#4b4636}.bottomnav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(100%,495px);display:grid;grid-template-columns:repeat(4,1fr);background:#17252ef7;border:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-radius:17px 17px 0 0;z-index:10}.bottomnav button{border:0;border-radius:10px;background:none;display:grid;place-items:center;font-size:11px;padding:5px;color:var(--muted)}.bottomnav button span{font-size:21px}.bottomnav button.active{background:#334746;color:var(--gold)}.toast{position:fixed;z-index:20;bottom:95px;left:50%;transform:translateX(-50%);background:#203e37;border:1px solid #6da88b;color:#e4fff2;border-radius:12px;padding:13px 18px;max-width:90vw;box-shadow:0 10px 35px #0007}.toast.pop{animation:pop .35s both}@keyframes pop{from{opacity:0;transform:translate(-50%,15px) scale(.94)}to{opacity:1;transform:translate(-50%,0) scale(1)}}dialog{background:#1b2b35;color:var(--ink);border:1px solid #5b7480;border-radius:18px;width:min(92vw,425px);padding:23px}dialog::backdrop{background:#071017dc}dialog p{margin:10px 0 18px}footer{max-width:1350px;margin:auto;color:#8299a4;font-size:11px;padding:20px 24px;text-align:center}@media(max-width:740px){header{padding:12px 14px}.logo{font-size:12px}.tools button{font-size:12px;min-height:36px}.home{padding:20px 14px;grid-template-columns:1fr;gap:15px}.hero p{font-size:15px}.hero h1{font-size:67px}.art{margin-top:15px}.entry{padding:17px}#display{padding:12px}.displaytop{flex-wrap:wrap}.displaygrid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}.world{min-height:0}.world canvas{aspect-ratio:4/3}.worldbar{top:7px;left:7px;right:7px}.worldbar div{font-size:10px}.side{grid-template-columns:1fr}.team{grid-template-columns:repeat(3,1fr)}.focus{font-size:10px;bottom:6px;left:6px;right:6px}.status{padding:0 14px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<header><div class="logo"><span>DS</span> DS SIMULATOR</div><div class="tools"><button id="language">EN</button><button id="sound" aria-label="Sound">♪</button><button id="help" aria-label="Tutorial">?</button></div></header>
+<main id="home" class="home"><div class="hero"><div class="eyebrow" data-ms="MULTIPLAYER CORPORATE TYCOON" data-en="MULTIPLAYER CORPORATE TYCOON">MULTIPLAYER CORPORATE TYCOON</div><h1>BUILD.<br>LEAD.<br><span>GROW.</span></h1><p data-ms="Satu syarikat. Sembilan jawatan. Bekerjasama untuk mengembangkan bisnes." data-en="One company. Nine roles. Work together to grow your business."></p><div class="art"><canvas id="preview" aria-label="Isometric corporate office"></canvas></div></div><section class="entry panel"><h2 data-ms="Mulakan syarikat" data-en="Start a company"></h2><p data-ms="Guna komputer sebagai skrin utama, telefon sebagai controller." data-en="Use a computer as the company display and phones as controllers."></p><button id="host" class="primary wide" data-ms="▣ Cipta bilik multiplayer" data-en="▣ Create multiplayer room"></button><button id="demo" class="wide" data-ms="▶ Latihan solo (semua jawatan)" data-en="▶ Solo practice (all roles)"></button><div class="or" data-ms="SERTAI BILIK RAKAN" data-en="JOIN A FRIEND'S ROOM"></div><label for="code" data-ms="Kod bilik" data-en="Room code"></label><input id="code" maxlength="6" placeholder="ABC123" autocomplete="off"><label for="name" data-ms="Nama pemain" data-en="Player name"></label><input id="name" maxlength="24" placeholder="Daus" autocomplete="nickname"><label for="role" data-ms="Jawatan" data-en="Role"></label><select id="role"></select><button id="join" class="primary wide" data-ms="Sertai melalui telefon →" data-en="Join on your phone →"></button></section></main>
+<p id="status" class="status" role="status"></p>
+<main id="display" hidden><div class="displaytop"><div><div class="eyebrow" id="roomtag"></div><h2 id="clock"></h2></div><div class="tools"><span id="runbadge" class="badge"></span><button id="backdemo" hidden data-ms="↵ Controller" data-en="↵ Controller"></button><button id="pause"></button><button id="full" data-ms="⛶ Skrin penuh" data-en="⛶ Full screen"></button></div></div><div id="metrics" class="metrics"></div><div class="displaygrid"><section class="world"><canvas id="office" aria-label="Interactive isometric office"></canvas><div class="worldbar"><div data-ms="Pejabat DS · Pilih jabatan" data-en="DS Office · Select a department"></div><button id="rotate" data-ms="↻ Putar kamera" data-en="↻ Rotate camera"></button></div><div id="focus" class="focus"></div></section><aside class="side"><section class="panel"><h3 data-ms="Prestasi jabatan" data-en="Department performance"></h3><div id="dept"></div></section><section class="panel"><h3 data-ms="Aktiviti syarikat" data-en="Company activity"></h3><div id="publicfeed" class="feed"></div></section></aside></div><section class="panel" id="lobby" style="margin-top:14px"><h3 data-ms="Bilik syarikat" data-en="Company room"></h3><div class="invite"><canvas id="qr" aria-label="Scan to join"></canvas><div><small data-ms="Kod jemputan" data-en="Room code"></small><br><code id="roomcode"></code><div><button id="copy" data-ms="Salin pautan" data-en="Copy link"></button></div></div></div><div id="team" class="team"></div><button id="start" class="primary wide" style="margin-top:12px" data-ms="Mulakan operasi · NPC isi kekosongan" data-en="Start operations · NPCs fill empty roles"></button></section></main>
+<main id="controller" class="controller" hidden><div id="switcher"></div><div class="rolehead"><div class="av" id="avatar"></div><div><small id="person"></small><h2 id="rolename"></h2><small id="worktime"></small></div></div><div id="private"></div><div id="nav" class="bottomnav"></div></main>
+<div id="toast" class="toast" role="status" hidden></div><dialog id="tutorial"><div class="row"><small id="guidecount"></small><button id="closeguide">✕</button></div><h2 id="guidetitle"></h2><p id="guidebody"></p><div class="progress"><i id="guideprogress"></i></div><div class="row"><button id="prevguide">←</button><button id="nextguide" class="primary">→</button></div></dialog><footer>DS SIMULATOR v0.2 · GAMINGSPACE</footer>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js" defer></script>
+<script>(function(g){
+const ROLES=['CEO','HOD','Marketing','Host Live','Media','HR','Akaun','Admin','Warehouse'];
+const PAY=[8000,4500,3000,2200,2500,2800,3000,1800,1800];
+const TASK={
+CEO:['Tetapkan sasaran syarikat','Set company targets','Pilih sasaran pertumbuhan yang realistik.','Choose a realistic growth target.',[['Pertumbuhan 15%','15% growth'],['Pertumbuhan 30%','30% growth']]],
+HOD:['Semak pelan jabatan','Review department plan','Utamakan tugasan berdasarkan keperluan syarikat.','Prioritize the department workload.',[['Kualiti kandungan','Content quality'],['Kelajuan jualan','Sales pace']]],
+Marketing:['Lancarkan kempen','Launch campaign','Pilih strategi kempen. Bajet iklan memerlukan kelulusan.','Select a strategy. Paid ads require approved funds.',[['Kandungan organik','Organic content'],['Iklan berbayar RM300','Paid ad RM300']]],
+'Host Live':['Jalankan sesi live','Run live session','Pilih cara menjual produk dalam sesi ini.','Choose how to sell during the live session.',[['Demonstrasi produk','Product demo'],['Voucher RM5','RM5 voucher']]],
+Media:['Hasilkan video produk','Produce product video','Pilih pendekatan kreatif untuk kempen seterusnya.','Choose a creative approach for the next campaign.',[['Video pendidikan','Educational video'],['Trend & hiburan','Trend & entertainment']]],
+HR:['Semak kesejahteraan','Review wellbeing','Pilih pendekatan pengurusan pekerja.','Choose a staff wellbeing action.',[['Semakan kehadiran','Attendance review'],['Sesi sokongan staf','Staff support']]],
+Akaun:['Semak kedudukan tunai','Review cash position','Semak rekod syarikat sebelum keputusan kewangan.','Review company records before financial decisions.',[['Semak transaksi','Reconcile transactions'],['Semak bajet','Review budgets']]],
+Admin:['Urus dokumen operasi','Manage operations documents','Pilih tugas pentadbiran yang diperlukan.','Choose an administrative task.',[['Minit mesyuarat','Meeting minutes'],['Kalendar operasi','Operations calendar']]],
+Warehouse:['Urus inventori','Manage inventory','Semak stok atau beli stok baharu.','Check inventory or buy new stock.',[['Semak stok','Check stock'],['Restock 100 unit · RM2,200','Restock 100 units · RM2,200']]]};
+const uid=()=>Math.random().toString(36).slice(2)+Date.now().toString(36);
+class Company{
+constructor(code){Object.assign(this,{code, cash:100000, revenue:0, cost:0, stock:500, budget:0, creative:0, morale:75, day:1, minute:540, running:false, paused:false, staff:[], requests:[], feed:[], serial:0, goal:10000, orders:0})}
+log(ms,en,role='Admin'){this.feed.unshift({id:++this.serial,ms,en,role});this.feed=this.feed.slice(0,35)}
+add(id,name,role){if(this.running||!ROLES.includes(role)||this.staff.some(p=>p.id===id||p.role===role))return false;this.staff.push({id,name:String(name||'Player').trim().slice(0,24)||'Player',role,salary:PAY[ROLES.indexOf(role)],tasks:0,leave:false,last:0,bot:false});this.log(role+' menyertai syarikat',role+' joined the company',role);return true}
+fill(){for(const role of ROLES)if(!this.staff.some(p=>p.role===role)){let id='bot-'+role;this.add(id,'NPC '+role,role);this.staff.find(p=>p.id===id).bot=true}}
+start(){if(this.running)return false;this.fill();this.running=true;this.log('Operasi syarikat bermula','Company operations started','CEO');return true}
+sell(p,choice){if(!this.stock)return false;const paid=p.role==='Marketing'&&choice===1;if(paid&&this.budget<300)return false;if(paid){this.budget-=300;this.cost+=300}let n=Math.min(this.stock,Math.floor(3+Math.min(this.creative,8)*1.4+(paid?10:0)+(p.role==='Host Live'&&choice===1?5:0)+Math.random()*5));let price=p.role==='Host Live'&&choice===1?54:59;this.stock-=n;this.orders+=n;this.revenue+=n*price;this.cash+=n*price;this.cost+=n*22;this.log(p.role+' menjana '+n+' pesanan',p.role+' generated '+n+' orders',p.role);return true}
+act(id,a,now=Date.now()){
+const p=this.staff.find(p=>p.id===id);if(!p||!this.running||this.paused||!a||typeof a!=='object')return false;const r=p.role,q=this.requests.find(q=>q.id===a.id);
+if(a.type==='work'){if(p.leave||now-p.last<1800||![0,1].includes(a.choice))return false;const c=a.choice;if(r==='Marketing'||r==='Host Live'){if(!this.sell(p,c))return false}else if(r==='Media'){this.creative=Math.min(10,this.creative+(c===0?2:1));this.log('Media menghasilkan video baharu','Media produced a new video',r)}else if(r==='Warehouse'&&c===1){if(this.cash<2200)return false;this.cash-=2200;this.stock+=100;this.log('100 unit stok dibeli','100 units restocked',r)}else{if(r==='HR'&&c===1)this.morale=Math.min(100,this.morale+2);if(r==='CEO')this.goal=c===0?10000:15000;this.log(TASK[r][4][c][0]+' selesai',TASK[r][4][c][1]+' completed',r)}p.last=now;p.tasks++;return true}
+if(a.type==='budget'&&r==='Marketing'&&!p.leave){const amount=Number(a.amount);if(![1000,3000,5000].includes(amount)||this.requests.some(q=>q.by===id&&q.kind==='budget'&&q.stage!=='done'))return false;this.requests.push({id:uid(),kind:'budget',by:id,amount,stage:'HOD'});this.log('Marketing memohon bajet RM'+amount,'Marketing requested RM'+amount+' budget',r);return true}
+if(a.type==='leave'&&!p.leave&&!this.requests.some(q=>q.by===id&&q.kind==='leave'&&q.stage!=='done')){this.requests.push({id:uid(),kind:'leave',by:id,stage:'HR'});this.log('Permohonan cuti baharu','New leave application','HR');return true}
+if(!q||q.stage!==r||!['approve','reject'].includes(a.type))return false;if(a.type==='reject'){q.stage='done';q.result='rejected';this.log(r+' menolak permohonan',r+' rejected a request',r);return true}
+if(q.kind==='leave'){const target=this.staff.find(x=>x.id===q.by);if(!target)return false;target.leave=true;q.stage='done';q.result='approved';this.log('Cuti sehari diluluskan','One day of leave approved','HR');return true}
+if(q.kind==='budget'){if(r==='HOD')q.stage='Akaun';else if(r==='Akaun'){if(this.cash<q.amount)return false;q.stage='CEO'}else if(r==='CEO'){if(this.cash<q.amount)return false;this.cash-=q.amount;this.budget+=q.amount;q.stage='done';q.result='approved';this.log('CEO meluluskan RM'+q.amount,'CEO approved RM'+q.amount,'CEO');return true}this.log(r+' menyokong permohonan',r+' endorsed a request',r);return true}return false}
+tick(){if(!this.running||this.paused)return false;this.minute+=15;if(this.minute>=1080){this.minute=540;this.day++;this.staff.forEach(p=>p.leave=false);if((this.day-1)%20===0){const pay=this.staff.reduce((s,p)=>s+p.salary,0);this.cash-=pay;this.cost+=pay;this.log('Gaji asas RM'+pay+' dibayar','Base payroll RM'+pay+' paid','Akaun')}this.log('Hari kerja baharu','A new working day','Admin')}
+for(const p of this.staff.filter(p=>p.bot&&!p.leave)){const q=this.requests.find(q=>q.stage===p.role);if(q)this.act(p.id,{type:'approve',id:q.id});else if(Math.random()<.10)this.act(p.id,{type:'work',choice:p.role==='Warehouse'&&this.stock<100?1:0})}return true}
+view(id){const p=this.staff.find(p=>p.id===id);return {code:this.code,cash:this.cash,revenue:this.revenue,cost:this.cost,stock:this.stock,budget:this.budget,creative:this.creative,morale:this.morale,day:this.day,minute:this.minute,goal:this.goal,orders:this.orders,running:this.running,paused:this.paused,feed:this.feed,staff:this.staff.map(x=>({id:x.id,name:x.name,role:x.role,tasks:x.tasks,leave:x.leave,bot:x.bot,...(x.id===id?{salary:x.salary,last:x.last}:{})})),requests:this.requests.filter(q=>p&&(q.by===id||q.stage===p.role))}}
+}
+const api={Company,ROLES,TASK};if(typeof module!=='undefined')module.exports=api;else g.DS=api;
+})(globalThis)
+</script><script>/* QRCode for JavaScript © 2009 Kazuhiko Arase, MIT. Node adaptation from qrcode-terminal vendor. */
+(function(g){const files={"./QR8bitByte":function(module,exports,require){
+var QRMode = require('./QRMode');
+
+function QR8bitByte(data) {
+	this.mode = QRMode.MODE_8BIT_BYTE;
+	this.data = data;
+}
+
+QR8bitByte.prototype = {
+
+	getLength : function() {
+		return this.data.length;
+	},
+	
+	write : function(buffer) {
+		for (var i = 0; i < this.data.length; i++) {
+			// not JIS ...
+			buffer.put(this.data.charCodeAt(i), 8);
+		}
+	}
+};
+
+module.exports = QR8bitByte;
+
+},"./QRBitBuffer":function(module,exports,require){
+function QRBitBuffer() {
+	this.buffer = [];
+	this.length = 0;
+}
+
+QRBitBuffer.prototype = {
+
+	get : function(index) {
+		var bufIndex = Math.floor(index / 8);
+		return ( (this.buffer[bufIndex] >>> (7 - index % 8) ) & 1) == 1;
+	},
+	
+	put : function(num, length) {
+		for (var i = 0; i < length; i++) {
+			this.putBit( ( (num >>> (length - i - 1) ) & 1) == 1);
+		}
+	},
+	
+	getLengthInBits : function() {
+		return this.length;
+	},
+	
+	putBit : function(bit) {
+	
+		var bufIndex = Math.floor(this.length / 8);
+		if (this.buffer.length <= bufIndex) {
+			this.buffer.push(0);
+		}
+	
+		if (bit) {
+			this.buffer[bufIndex] |= (0x80 >>> (this.length % 8) );
+		}
+	
+		this.length++;
+	}
+};
+
+module.exports = QRBitBuffer;
+
+},"./QRErrorCorrectLevel":function(module,exports,require){
+module.exports = {
+	L : 1,
+	M : 0,
+	Q : 3,
+	H : 2
+};
+
+
+},"./QRMaskPattern":function(module,exports,require){
+module.exports = {
+	PATTERN000 : 0,
+	PATTERN001 : 1,
+	PATTERN010 : 2,
+	PATTERN011 : 3,
+	PATTERN100 : 4,
+	PATTERN101 : 5,
+	PATTERN110 : 6,
+	PATTERN111 : 7
+};
+
+},"./QRMath":function(module,exports,require){
+var QRMath = {
+
+	glog : function(n) {
+	
+		if (n < 1) {
+			throw new Error("glog(" + n + ")");
+		}
+		
+		return QRMath.LOG_TABLE[n];
+	},
+	
+	gexp : function(n) {
+	
+		while (n < 0) {
+			n += 255;
+		}
+	
+		while (n >= 256) {
+			n -= 255;
+		}
+	
+		return QRMath.EXP_TABLE[n];
+	},
+	
+	EXP_TABLE : new Array(256),
+	
+	LOG_TABLE : new Array(256)
+
+};
+	
+for (var i = 0; i < 8; i++) {
+	QRMath.EXP_TABLE[i] = 1 << i;
+}
+for (var i = 8; i < 256; i++) {
+	QRMath.EXP_TABLE[i] = QRMath.EXP_TABLE[i - 4]
+		^ QRMath.EXP_TABLE[i - 5]
+		^ QRMath.EXP_TABLE[i - 6]
+		^ QRMath.EXP_TABLE[i - 8];
+}
+for (var i = 0; i < 255; i++) {
+	QRMath.LOG_TABLE[QRMath.EXP_TABLE[i] ] = i;
+}
+
+module.exports = QRMath;
+
+},"./QRMode":function(module,exports,require){
+module.exports = {
+    MODE_NUMBER :       1 << 0,
+    MODE_ALPHA_NUM :    1 << 1,
+    MODE_8BIT_BYTE :    1 << 2,
+    MODE_KANJI :        1 << 3
+};
+
+},"./QRPolynomial":function(module,exports,require){
+var QRMath = require('./QRMath');
+
+function QRPolynomial(num, shift) {
+	if (num.length === undefined) {
+		throw new Error(num.length + "/" + shift);
+	}
+
+	var offset = 0;
+
+	while (offset < num.length && num[offset] === 0) {
+		offset++;
+	}
+
+	this.num = new Array(num.length - offset + shift);
+	for (var i = 0; i < num.length - offset; i++) {
+		this.num[i] = num[i + offset];
+	}
+}
+
+QRPolynomial.prototype = {
+
+	get : function(index) {
+		return this.num[index];
+	},
+	
+	getLength : function() {
+		return this.num.length;
+	},
+	
+	multiply : function(e) {
+	
+		var num = new Array(this.getLength() + e.getLength() - 1);
+	
+		for (var i = 0; i < this.getLength(); i++) {
+			for (var j = 0; j < e.getLength(); j++) {
+				num[i + j] ^= QRMath.gexp(QRMath.glog(this.get(i) ) + QRMath.glog(e.get(j) ) );
+			}
+		}
+	
+		return new QRPolynomial(num, 0);
+	},
+	
+	mod : function(e) {
+	
+		if (this.getLength() - e.getLength() < 0) {
+			return this;
+		}
+	
+		var ratio = QRMath.glog(this.get(0) ) - QRMath.glog(e.get(0) );
+	
+		var num = new Array(this.getLength() );
+		
+		for (var i = 0; i < this.getLength(); i++) {
+			num[i] = this.get(i);
+		}
+		
+		for (var x = 0; x < e.getLength(); x++) {
+			num[x] ^= QRMath.gexp(QRMath.glog(e.get(x) ) + ratio);
+		}
+	
+		// recursive call
+		return new QRPolynomial(num, 0).mod(e);
+	}
+};
+
+module.exports = QRPolynomial;
+
+},"./QRRSBlock":function(module,exports,require){
+var QRErrorCorrectLevel = require('./QRErrorCorrectLevel');
+
+function QRRSBlock(totalCount, dataCount) {
+	this.totalCount = totalCount;
+	this.dataCount  = dataCount;
+}
+
+QRRSBlock.RS_BLOCK_TABLE = [
+
+	// L
+	// M
+	// Q
+	// H
+
+	// 1
+	[1, 26, 19],
+	[1, 26, 16],
+	[1, 26, 13],
+	[1, 26, 9],
+	
+	// 2
+	[1, 44, 34],
+	[1, 44, 28],
+	[1, 44, 22],
+	[1, 44, 16],
+
+	// 3
+	[1, 70, 55],
+	[1, 70, 44],
+	[2, 35, 17],
+	[2, 35, 13],
+
+	// 4		
+	[1, 100, 80],
+	[2, 50, 32],
+	[2, 50, 24],
+	[4, 25, 9],
+	
+	// 5
+	[1, 134, 108],
+	[2, 67, 43],
+	[2, 33, 15, 2, 34, 16],
+	[2, 33, 11, 2, 34, 12],
+	
+	// 6
+	[2, 86, 68],
+	[4, 43, 27],
+	[4, 43, 19],
+	[4, 43, 15],
+	
+	// 7		
+	[2, 98, 78],
+	[4, 49, 31],
+	[2, 32, 14, 4, 33, 15],
+	[4, 39, 13, 1, 40, 14],
+	
+	// 8
+	[2, 121, 97],
+	[2, 60, 38, 2, 61, 39],
+	[4, 40, 18, 2, 41, 19],
+	[4, 40, 14, 2, 41, 15],
+	
+	// 9
+	[2, 146, 116],
+	[3, 58, 36, 2, 59, 37],
+	[4, 36, 16, 4, 37, 17],
+	[4, 36, 12, 4, 37, 13],
+	
+	// 10		
+	[2, 86, 68, 2, 87, 69],
+	[4, 69, 43, 1, 70, 44],
+	[6, 43, 19, 2, 44, 20],
+	[6, 43, 15, 2, 44, 16],
+
+	// 11
+	[4, 101, 81],
+	[1, 80, 50, 4, 81, 51],
+	[4, 50, 22, 4, 51, 23],
+	[3, 36, 12, 8, 37, 13],
+
+	// 12
+	[2, 116, 92, 2, 117, 93],
+	[6, 58, 36, 2, 59, 37],
+	[4, 46, 20, 6, 47, 21],
+	[7, 42, 14, 4, 43, 15],
+
+	// 13
+	[4, 133, 107],
+	[8, 59, 37, 1, 60, 38],
+	[8, 44, 20, 4, 45, 21],
+	[12, 33, 11, 4, 34, 12],
+
+	// 14
+	[3, 145, 115, 1, 146, 116],
+	[4, 64, 40, 5, 65, 41],
+	[11, 36, 16, 5, 37, 17],
+	[11, 36, 12, 5, 37, 13],
+
+	// 15
+	[5, 109, 87, 1, 110, 88],
+	[5, 65, 41, 5, 66, 42],
+	[5, 54, 24, 7, 55, 25],
+	[11, 36, 12],
+
+	// 16
+	[5, 122, 98, 1, 123, 99],
+	[7, 73, 45, 3, 74, 46],
+	[15, 43, 19, 2, 44, 20],
+	[3, 45, 15, 13, 46, 16],
+
+	// 17
+	[1, 135, 107, 5, 136, 108],
+	[10, 74, 46, 1, 75, 47],
+	[1, 50, 22, 15, 51, 23],
+	[2, 42, 14, 17, 43, 15],
+
+	// 18
+	[5, 150, 120, 1, 151, 121],
+	[9, 69, 43, 4, 70, 44],
+	[17, 50, 22, 1, 51, 23],
+	[2, 42, 14, 19, 43, 15],
+
+	// 19
+	[3, 141, 113, 4, 142, 114],
+	[3, 70, 44, 11, 71, 45],
+	[17, 47, 21, 4, 48, 22],
+	[9, 39, 13, 16, 40, 14],
+
+	// 20
+	[3, 135, 107, 5, 136, 108],
+	[3, 67, 41, 13, 68, 42],
+	[15, 54, 24, 5, 55, 25],
+	[15, 43, 15, 10, 44, 16],
+
+	// 21
+	[4, 144, 116, 4, 145, 117],
+	[17, 68, 42],
+	[17, 50, 22, 6, 51, 23],
+	[19, 46, 16, 6, 47, 17],
+
+	// 22
+	[2, 139, 111, 7, 140, 112],
+	[17, 74, 46],
+	[7, 54, 24, 16, 55, 25],
+	[34, 37, 13],
+
+	// 23
+	[4, 151, 121, 5, 152, 122],
+	[4, 75, 47, 14, 76, 48],
+	[11, 54, 24, 14, 55, 25],
+	[16, 45, 15, 14, 46, 16],
+
+	// 24
+	[6, 147, 117, 4, 148, 118],
+	[6, 73, 45, 14, 74, 46],
+	[11, 54, 24, 16, 55, 25],
+	[30, 46, 16, 2, 47, 17],
+
+	// 25
+	[8, 132, 106, 4, 133, 107],
+	[8, 75, 47, 13, 76, 48],
+	[7, 54, 24, 22, 55, 25],
+	[22, 45, 15, 13, 46, 16],
+
+	// 26
+	[10, 142, 114, 2, 143, 115],
+	[19, 74, 46, 4, 75, 47],
+	[28, 50, 22, 6, 51, 23],
+	[33, 46, 16, 4, 47, 17],
+
+	// 27
+	[8, 152, 122, 4, 153, 123],
+	[22, 73, 45, 3, 74, 46],
+	[8, 53, 23, 26, 54, 24],
+	[12, 45, 15, 28, 46, 16],
+
+	// 28
+	[3, 147, 117, 10, 148, 118],
+	[3, 73, 45, 23, 74, 46],
+	[4, 54, 24, 31, 55, 25],
+	[11, 45, 15, 31, 46, 16],
+
+	// 29
+	[7, 146, 116, 7, 147, 117],
+	[21, 73, 45, 7, 74, 46],
+	[1, 53, 23, 37, 54, 24],
+	[19, 45, 15, 26, 46, 16],
+
+	// 30
+	[5, 145, 115, 10, 146, 116],
+	[19, 75, 47, 10, 76, 48],
+	[15, 54, 24, 25, 55, 25],
+	[23, 45, 15, 25, 46, 16],
+
+	// 31
+	[13, 145, 115, 3, 146, 116],
+	[2, 74, 46, 29, 75, 47],
+	[42, 54, 24, 1, 55, 25],
+	[23, 45, 15, 28, 46, 16],
+
+	// 32
+	[17, 145, 115],
+	[10, 74, 46, 23, 75, 47],
+	[10, 54, 24, 35, 55, 25],
+	[19, 45, 15, 35, 46, 16],
+
+	// 33
+	[17, 145, 115, 1, 146, 116],
+	[14, 74, 46, 21, 75, 47],
+	[29, 54, 24, 19, 55, 25],
+	[11, 45, 15, 46, 46, 16],
+
+	// 34
+	[13, 145, 115, 6, 146, 116],
+	[14, 74, 46, 23, 75, 47],
+	[44, 54, 24, 7, 55, 25],
+	[59, 46, 16, 1, 47, 17],
+
+	// 35
+	[12, 151, 121, 7, 152, 122],
+	[12, 75, 47, 26, 76, 48],
+	[39, 54, 24, 14, 55, 25],
+	[22, 45, 15, 41, 46, 16],
+
+	// 36
+	[6, 151, 121, 14, 152, 122],
+	[6, 75, 47, 34, 76, 48],
+	[46, 54, 24, 10, 55, 25],
+	[2, 45, 15, 64, 46, 16],
+
+	// 37
+	[17, 152, 122, 4, 153, 123],
+	[29, 74, 46, 14, 75, 47],
+	[49, 54, 24, 10, 55, 25],
+	[24, 45, 15, 46, 46, 16],
+
+	// 38
+	[4, 152, 122, 18, 153, 123],
+	[13, 74, 46, 32, 75, 47],
+	[48, 54, 24, 14, 55, 25],
+	[42, 45, 15, 32, 46, 16],
+
+	// 39
+	[20, 147, 117, 4, 148, 118],
+	[40, 75, 47, 7, 76, 48],
+	[43, 54, 24, 22, 55, 25],
+	[10, 45, 15, 67, 46, 16],
+
+	// 40
+	[19, 148, 118, 6, 149, 119],
+	[18, 75, 47, 31, 76, 48],
+	[34, 54, 24, 34, 55, 25],
+	[20, 45, 15, 61, 46, 16]
+];
+
+QRRSBlock.getRSBlocks = function(typeNumber, errorCorrectLevel) {
+	
+	var rsBlock = QRRSBlock.getRsBlockTable(typeNumber, errorCorrectLevel);
+	
+	if (rsBlock === undefined) {
+		throw new Error("bad rs block @ typeNumber:" + typeNumber + "/errorCorrectLevel:" + errorCorrectLevel);
+	}
+
+	var length = rsBlock.length / 3;
+	
+	var list = [];
+	
+	for (var i = 0; i < length; i++) {
+
+		var count = rsBlock[i * 3 + 0];
+		var totalCount = rsBlock[i * 3 + 1];
+		var dataCount  = rsBlock[i * 3 + 2];
+
+		for (var j = 0; j < count; j++) {
+			list.push(new QRRSBlock(totalCount, dataCount) );	
+		}
+	}
+	
+	return list;
+};
+
+QRRSBlock.getRsBlockTable = function(typeNumber, errorCorrectLevel) {
+
+	switch(errorCorrectLevel) {
+	case QRErrorCorrectLevel.L :
+		return QRRSBlock.RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 0];
+	case QRErrorCorrectLevel.M :
+		return QRRSBlock.RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 1];
+	case QRErrorCorrectLevel.Q :
+		return QRRSBlock.RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 2];
+	case QRErrorCorrectLevel.H :
+		return QRRSBlock.RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 3];
+	default :
+		return undefined;
+	}
+};
+
+module.exports = QRRSBlock;
+
+},"./QRUtil":function(module,exports,require){
+var QRMode = require('./QRMode');
+var QRPolynomial = require('./QRPolynomial');
+var QRMath = require('./QRMath');
+var QRMaskPattern = require('./QRMaskPattern');
+
+var QRUtil = {
+
+    PATTERN_POSITION_TABLE : [
+        [],
+        [6, 18],
+        [6, 22],
+        [6, 26],
+        [6, 30],
+        [6, 34],
+        [6, 22, 38],
+        [6, 24, 42],
+        [6, 26, 46],
+        [6, 28, 50],
+        [6, 30, 54],        
+        [6, 32, 58],
+        [6, 34, 62],
+        [6, 26, 46, 66],
+        [6, 26, 48, 70],
+        [6, 26, 50, 74],
+        [6, 30, 54, 78],
+        [6, 30, 56, 82],
+        [6, 30, 58, 86],
+        [6, 34, 62, 90],
+        [6, 28, 50, 72, 94],
+        [6, 26, 50, 74, 98],
+        [6, 30, 54, 78, 102],
+        [6, 28, 54, 80, 106],
+        [6, 32, 58, 84, 110],
+        [6, 30, 58, 86, 114],
+        [6, 34, 62, 90, 118],
+        [6, 26, 50, 74, 98, 122],
+        [6, 30, 54, 78, 102, 126],
+        [6, 26, 52, 78, 104, 130],
+        [6, 30, 56, 82, 108, 134],
+        [6, 34, 60, 86, 112, 138],
+        [6, 30, 58, 86, 114, 142],
+        [6, 34, 62, 90, 118, 146],
+        [6, 30, 54, 78, 102, 126, 150],
+        [6, 24, 50, 76, 102, 128, 154],
+        [6, 28, 54, 80, 106, 132, 158],
+        [6, 32, 58, 84, 110, 136, 162],
+        [6, 26, 54, 82, 110, 138, 166],
+        [6, 30, 58, 86, 114, 142, 170]
+    ],
+
+    G15 : (1 << 10) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | (1 << 0),
+    G18 : (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 2) | (1 << 0),
+    G15_MASK : (1 << 14) | (1 << 12) | (1 << 10)    | (1 << 4) | (1 << 1),
+
+    getBCHTypeInfo : function(data) {
+        var d = data << 10;
+        while (QRUtil.getBCHDigit(d) - QRUtil.getBCHDigit(QRUtil.G15) >= 0) {
+            d ^= (QRUtil.G15 << (QRUtil.getBCHDigit(d) - QRUtil.getBCHDigit(QRUtil.G15) ) );    
+        }
+        return ( (data << 10) | d) ^ QRUtil.G15_MASK;
+    },
+
+    getBCHTypeNumber : function(data) {
+        var d = data << 12;
+        while (QRUtil.getBCHDigit(d) - QRUtil.getBCHDigit(QRUtil.G18) >= 0) {
+            d ^= (QRUtil.G18 << (QRUtil.getBCHDigit(d) - QRUtil.getBCHDigit(QRUtil.G18) ) );    
+        }
+        return (data << 12) | d;
+    },
+
+    getBCHDigit : function(data) {
+
+        var digit = 0;
+
+        while (data !== 0) {
+            digit++;
+            data >>>= 1;
+        }
+
+        return digit;
+    },
+
+    getPatternPosition : function(typeNumber) {
+        return QRUtil.PATTERN_POSITION_TABLE[typeNumber - 1];
+    },
+
+    getMask : function(maskPattern, i, j) {
+        
+        switch (maskPattern) {
+            
+        case QRMaskPattern.PATTERN000 : return (i + j) % 2 === 0;
+        case QRMaskPattern.PATTERN001 : return i % 2 === 0;
+        case QRMaskPattern.PATTERN010 : return j % 3 === 0;
+        case QRMaskPattern.PATTERN011 : return (i + j) % 3 === 0;
+        case QRMaskPattern.PATTERN100 : return (Math.floor(i / 2) + Math.floor(j / 3) ) % 2 === 0;
+        case QRMaskPattern.PATTERN101 : return (i * j) % 2 + (i * j) % 3 === 0;
+        case QRMaskPattern.PATTERN110 : return ( (i * j) % 2 + (i * j) % 3) % 2 === 0;
+        case QRMaskPattern.PATTERN111 : return ( (i * j) % 3 + (i + j) % 2) % 2 === 0;
+
+        default :
+            throw new Error("bad maskPattern:" + maskPattern);
+        }
+    },
+
+    getErrorCorrectPolynomial : function(errorCorrectLength) {
+
+        var a = new QRPolynomial([1], 0);
+
+        for (var i = 0; i < errorCorrectLength; i++) {
+            a = a.multiply(new QRPolynomial([1, QRMath.gexp(i)], 0) );
+        }
+
+        return a;
+    },
+
+    getLengthInBits : function(mode, type) {
+
+        if (1 <= type && type < 10) {
+
+            // 1 - 9
+
+            switch(mode) {
+            case QRMode.MODE_NUMBER     : return 10;
+            case QRMode.MODE_ALPHA_NUM  : return 9;
+            case QRMode.MODE_8BIT_BYTE  : return 8;
+            case QRMode.MODE_KANJI      : return 8;
+            default :
+                throw new Error("mode:" + mode);
+            }
+
+        } else if (type < 27) {
+
+            // 10 - 26
+
+            switch(mode) {
+            case QRMode.MODE_NUMBER     : return 12;
+            case QRMode.MODE_ALPHA_NUM  : return 11;
+            case QRMode.MODE_8BIT_BYTE  : return 16;
+            case QRMode.MODE_KANJI      : return 10;
+            default :
+                throw new Error("mode:" + mode);
+            }
+
+        } else if (type < 41) {
+
+            // 27 - 40
+
+            switch(mode) {
+            case QRMode.MODE_NUMBER     : return 14;
+            case QRMode.MODE_ALPHA_NUM  : return 13;
+            case QRMode.MODE_8BIT_BYTE  : return 16;
+            case QRMode.MODE_KANJI      : return 12;
+            default :
+                throw new Error("mode:" + mode);
+            }
+
+        } else {
+            throw new Error("type:" + type);
+        }
+    },
+
+    getLostPoint : function(qrCode) {
+        
+        var moduleCount = qrCode.getModuleCount();
+        var lostPoint = 0;
+        var row = 0; 
+        var col = 0;
+
+        
+        // LEVEL1
+        
+        for (row = 0; row < moduleCount; row++) {
+
+            for (col = 0; col < moduleCount; col++) {
+
+                var sameCount = 0;
+                var dark = qrCode.isDark(row, col);
+
+                for (var r = -1; r <= 1; r++) {
+
+                    if (row + r < 0 || moduleCount <= row + r) {
+                        continue;
+                    }
+
+                    for (var c = -1; c <= 1; c++) {
+
+                        if (col + c < 0 || moduleCount <= col + c) {
+                            continue;
+                        }
+
+                        if (r === 0 && c === 0) {
+                            continue;
+                        }
+
+                        if (dark === qrCode.isDark(row + r, col + c) ) {
+                            sameCount++;
+                        }
+                    }
+                }
+
+                if (sameCount > 5) {
+                    lostPoint += (3 + sameCount - 5);
+                }
+            }
+        }
+
+        // LEVEL2
+
+        for (row = 0; row < moduleCount - 1; row++) {
+            for (col = 0; col < moduleCount - 1; col++) {
+                var count = 0;
+                if (qrCode.isDark(row,     col    ) ) count++;
+                if (qrCode.isDark(row + 1, col    ) ) count++;
+                if (qrCode.isDark(row,     col + 1) ) count++;
+                if (qrCode.isDark(row + 1, col + 1) ) count++;
+                if (count === 0 || count === 4) {
+                    lostPoint += 3;
+                }
+            }
+        }
+
+        // LEVEL3
+
+        for (row = 0; row < moduleCount; row++) {
+            for (col = 0; col < moduleCount - 6; col++) {
+                if (qrCode.isDark(row, col) && 
+                        !qrCode.isDark(row, col + 1) && 
+                         qrCode.isDark(row, col + 2) && 
+                         qrCode.isDark(row, col + 3) && 
+                         qrCode.isDark(row, col + 4) && 
+                        !qrCode.isDark(row, col + 5) && 
+                         qrCode.isDark(row, col + 6) ) {
+                    lostPoint += 40;
+                }
+            }
+        }
+
+        for (col = 0; col < moduleCount; col++) {
+            for (row = 0; row < moduleCount - 6; row++) {
+                if (qrCode.isDark(row, col) &&
+                        !qrCode.isDark(row + 1, col) &&
+                         qrCode.isDark(row + 2, col) &&
+                         qrCode.isDark(row + 3, col) &&
+                         qrCode.isDark(row + 4, col) &&
+                        !qrCode.isDark(row + 5, col) &&
+                         qrCode.isDark(row + 6, col) ) {
+                    lostPoint += 40;
+                }
+            }
+        }
+
+        // LEVEL4
+        
+        var darkCount = 0;
+
+        for (col = 0; col < moduleCount; col++) {
+            for (row = 0; row < moduleCount; row++) {
+                if (qrCode.isDark(row, col) ) {
+                    darkCount++;
+                }
+            }
+        }
+        
+        var ratio = Math.abs(100 * darkCount / moduleCount / moduleCount - 50) / 5;
+        lostPoint += ratio * 10;
+
+        return lostPoint;       
+    }
+
+};
+
+module.exports = QRUtil;
+
+},"./index":function(module,exports,require){
+//---------------------------------------------------------------------
+// QRCode for JavaScript
+//
+// Copyright (c) 2009 Kazuhiko Arase
+//
+// URL: http://www.d-project.com/
+//
+// Licensed under the MIT license:
+//   http://www.opensource.org/licenses/mit-license.php
+//
+// The word "QR Code" is registered trademark of 
+// DENSO WAVE INCORPORATED
+//   http://www.denso-wave.com/qrcode/faqpatent-e.html
+//
+//---------------------------------------------------------------------
+// Modified to work in node for this project (and some refactoring)
+//---------------------------------------------------------------------
+
+var QR8bitByte = require('./QR8bitByte');
+var QRUtil = require('./QRUtil');
+var QRPolynomial = require('./QRPolynomial');
+var QRRSBlock = require('./QRRSBlock');
+var QRBitBuffer = require('./QRBitBuffer');
+
+function QRCode(typeNumber, errorCorrectLevel) {
+	this.typeNumber = typeNumber;
+	this.errorCorrectLevel = errorCorrectLevel;
+	this.modules = null;
+	this.moduleCount = 0;
+	this.dataCache = null;
+	this.dataList = [];
+}
+
+QRCode.prototype = {
+	
+	addData : function(data) {
+		var newData = new QR8bitByte(data);
+		this.dataList.push(newData);
+		this.dataCache = null;
+	},
+	
+	isDark : function(row, col) {
+		if (row < 0 || this.moduleCount <= row || col < 0 || this.moduleCount <= col) {
+			throw new Error(row + "," + col);
+		}
+		return this.modules[row][col];
+	},
+
+	getModuleCount : function() {
+		return this.moduleCount;
+	},
+	
+	make : function() {
+		// Calculate automatically typeNumber if provided is < 1
+		if (this.typeNumber < 1 ){
+			var typeNumber = 1;
+			for (typeNumber = 1; typeNumber < 40; typeNumber++) {
+				var rsBlocks = QRRSBlock.getRSBlocks(typeNumber, this.errorCorrectLevel);
+
+				var buffer = new QRBitBuffer();
+				var totalDataCount = 0;
+				for (var i = 0; i < rsBlocks.length; i++) {
+					totalDataCount += rsBlocks[i].dataCount;
+				}
+
+				for (var x = 0; x < this.dataList.length; x++) {
+					var data = this.dataList[x];
+					buffer.put(data.mode, 4);
+					buffer.put(data.getLength(), QRUtil.getLengthInBits(data.mode, typeNumber) );
+					data.write(buffer);
+				}
+				if (buffer.getLengthInBits() <= totalDataCount * 8)
+					break;
+			}
+			this.typeNumber = typeNumber;
+		}
+		this.makeImpl(false, this.getBestMaskPattern() );
+	},
+	
+	makeImpl : function(test, maskPattern) {
+		
+		this.moduleCount = this.typeNumber * 4 + 17;
+		this.modules = new Array(this.moduleCount);
+		
+		for (var row = 0; row < this.moduleCount; row++) {
+			
+			this.modules[row] = new Array(this.moduleCount);
+			
+			for (var col = 0; col < this.moduleCount; col++) {
+				this.modules[row][col] = null;//(col + row) % 3;
+			}
+		}
+	
+		this.setupPositionProbePattern(0, 0);
+		this.setupPositionProbePattern(this.moduleCount - 7, 0);
+		this.setupPositionProbePattern(0, this.moduleCount - 7);
+		this.setupPositionAdjustPattern();
+		this.setupTimingPattern();
+		this.setupTypeInfo(test, maskPattern);
+		
+		if (this.typeNumber >= 7) {
+			this.setupTypeNumber(test);
+		}
+	
+		if (this.dataCache === null) {
+			this.dataCache = QRCode.createData(this.typeNumber, this.errorCorrectLevel, this.dataList);
+		}
+	
+		this.mapData(this.dataCache, maskPattern);
+	},
+
+	setupPositionProbePattern : function(row, col)  {
+		
+		for (var r = -1; r <= 7; r++) {
+			
+			if (row + r <= -1 || this.moduleCount <= row + r) continue;
+			
+			for (var c = -1; c <= 7; c++) {
+				
+				if (col + c <= -1 || this.moduleCount <= col + c) continue;
+				
+				if ( (0 <= r && r <= 6 && (c === 0 || c === 6) ) || 
+                     (0 <= c && c <= 6 && (r === 0 || r === 6) ) || 
+                     (2 <= r && r <= 4 && 2 <= c && c <= 4) ) {
+					this.modules[row + r][col + c] = true;
+				} else {
+					this.modules[row + r][col + c] = false;
+				}
+			}		
+		}		
+	},
+	
+	getBestMaskPattern : function() {
+	
+		var minLostPoint = 0;
+		var pattern = 0;
+	
+		for (var i = 0; i < 8; i++) {
+			
+			this.makeImpl(true, i);
+	
+			var lostPoint = QRUtil.getLostPoint(this);
+	
+			if (i === 0 || minLostPoint >  lostPoint) {
+				minLostPoint = lostPoint;
+				pattern = i;
+			}
+		}
+	
+		return pattern;
+	},
+	
+	createMovieClip : function(target_mc, instance_name, depth) {
+	
+		var qr_mc = target_mc.createEmptyMovieClip(instance_name, depth);
+		var cs = 1;
+	
+		this.make();
+
+		for (var row = 0; row < this.modules.length; row++) {
+			
+			var y = row * cs;
+			
+			for (var col = 0; col < this.modules[row].length; col++) {
+	
+				var x = col * cs;
+				var dark = this.modules[row][col];
+			
+				if (dark) {
+					qr_mc.beginFill(0, 100);
+					qr_mc.moveTo(x, y);
+					qr_mc.lineTo(x + cs, y);
+					qr_mc.lineTo(x + cs, y + cs);
+					qr_mc.lineTo(x, y + cs);
+					qr_mc.endFill();
+				}
+			}
+		}
+		
+		return qr_mc;
+	},
+
+	setupTimingPattern : function() {
+		
+		for (var r = 8; r < this.moduleCount - 8; r++) {
+			if (this.modules[r][6] !== null) {
+				continue;
+			}
+			this.modules[r][6] = (r % 2 === 0);
+		}
+	
+		for (var c = 8; c < this.moduleCount - 8; c++) {
+			if (this.modules[6][c] !== null) {
+				continue;
+			}
+			this.modules[6][c] = (c % 2 === 0);
+		}
+	},
+	
+	setupPositionAdjustPattern : function() {
+	
+		var pos = QRUtil.getPatternPosition(this.typeNumber);
+		
+		for (var i = 0; i < pos.length; i++) {
+		
+			for (var j = 0; j < pos.length; j++) {
+			
+				var row = pos[i];
+				var col = pos[j];
+				
+				if (this.modules[row][col] !== null) {
+					continue;
+				}
+				
+				for (var r = -2; r <= 2; r++) {
+				
+					for (var c = -2; c <= 2; c++) {
+					
+						if (Math.abs(r) === 2 || 
+                            Math.abs(c) === 2 ||
+                            (r === 0 && c === 0) ) {
+							this.modules[row + r][col + c] = true;
+						} else {
+							this.modules[row + r][col + c] = false;
+						}
+					}
+				}
+			}
+		}
+	},
+	
+	setupTypeNumber : function(test) {
+	
+		var bits = QRUtil.getBCHTypeNumber(this.typeNumber);
+        var mod;
+	
+		for (var i = 0; i < 18; i++) {
+			mod = (!test && ( (bits >> i) & 1) === 1);
+			this.modules[Math.floor(i / 3)][i % 3 + this.moduleCount - 8 - 3] = mod;
+		}
+	
+		for (var x = 0; x < 18; x++) {
+			mod = (!test && ( (bits >> x) & 1) === 1);
+			this.modules[x % 3 + this.moduleCount - 8 - 3][Math.floor(x / 3)] = mod;
+		}
+	},
+	
+	setupTypeInfo : function(test, maskPattern) {
+	
+		var data = (this.errorCorrectLevel << 3) | maskPattern;
+		var bits = QRUtil.getBCHTypeInfo(data);
+        var mod;
+	
+		// vertical		
+		for (var v = 0; v < 15; v++) {
+	
+			mod = (!test && ( (bits >> v) & 1) === 1);
+	
+			if (v < 6) {
+				this.modules[v][8] = mod;
+			} else if (v < 8) {
+				this.modules[v + 1][8] = mod;
+			} else {
+				this.modules[this.moduleCount - 15 + v][8] = mod;
+			}
+		}
+	
+		// horizontal
+		for (var h = 0; h < 15; h++) {
+	
+			mod = (!test && ( (bits >> h) & 1) === 1);
+			
+			if (h < 8) {
+				this.modules[8][this.moduleCount - h - 1] = mod;
+			} else if (h < 9) {
+				this.modules[8][15 - h - 1 + 1] = mod;
+			} else {
+				this.modules[8][15 - h - 1] = mod;
+			}
+		}
+	
+		// fixed module
+		this.modules[this.moduleCount - 8][8] = (!test);
+	
+	},
+	
+	mapData : function(data, maskPattern) {
+		
+		var inc = -1;
+		var row = this.moduleCount - 1;
+		var bitIndex = 7;
+		var byteIndex = 0;
+		
+		for (var col = this.moduleCount - 1; col > 0; col -= 2) {
+	
+			if (col === 6) col--;
+	
+			while (true) {
+	
+				for (var c = 0; c < 2; c++) {
+					
+					if (this.modules[row][col - c] === null) {
+						
+						var dark = false;
+	
+						if (byteIndex < data.length) {
+							dark = ( ( (data[byteIndex] >>> bitIndex) & 1) === 1);
+						}
+	
+						var mask = QRUtil.getMask(maskPattern, row, col - c);
+	
+						if (mask) {
+							dark = !dark;
+						}
+						
+						this.modules[row][col - c] = dark;
+						bitIndex--;
+	
+						if (bitIndex === -1) {
+							byteIndex++;
+							bitIndex = 7;
+						}
+					}
+				}
+								
+				row += inc;
+	
+				if (row < 0 || this.moduleCount <= row) {
+					row -= inc;
+					inc = -inc;
+					break;
+				}
+			}
+		}
+		
+	}
+
+};
+
+QRCode.PAD0 = 0xEC;
+QRCode.PAD1 = 0x11;
+
+QRCode.createData = function(typeNumber, errorCorrectLevel, dataList) {
+	
+	var rsBlocks = QRRSBlock.getRSBlocks(typeNumber, errorCorrectLevel);
+	
+	var buffer = new QRBitBuffer();
+	
+	for (var i = 0; i < dataList.length; i++) {
+		var data = dataList[i];
+		buffer.put(data.mode, 4);
+		buffer.put(data.getLength(), QRUtil.getLengthInBits(data.mode, typeNumber) );
+		data.write(buffer);
+	}
+
+	// calc num max data.
+	var totalDataCount = 0;
+	for (var x = 0; x < rsBlocks.length; x++) {
+		totalDataCount += rsBlocks[x].dataCount;
+	}
+
+	if (buffer.getLengthInBits() > totalDataCount * 8) {
+		throw new Error("code length overflow. (" + 
+            buffer.getLengthInBits() + 
+            ">" +  
+            totalDataCount * 8 + 
+            ")");
+	}
+
+	// end code
+	if (buffer.getLengthInBits() + 4 <= totalDataCount * 8) {
+		buffer.put(0, 4);
+	}
+
+	// padding
+	while (buffer.getLengthInBits() % 8 !== 0) {
+		buffer.putBit(false);
+	}
+
+	// padding
+	while (true) {
+		
+		if (buffer.getLengthInBits() >= totalDataCount * 8) {
+			break;
+		}
+		buffer.put(QRCode.PAD0, 8);
+		
+		if (buffer.getLengthInBits() >= totalDataCount * 8) {
+			break;
+		}
+		buffer.put(QRCode.PAD1, 8);
+	}
+
+	return QRCode.createBytes(buffer, rsBlocks);
+};
+
+QRCode.createBytes = function(buffer, rsBlocks) {
+
+	var offset = 0;
+	
+	var maxDcCount = 0;
+	var maxEcCount = 0;
+	
+	var dcdata = new Array(rsBlocks.length);
+	var ecdata = new Array(rsBlocks.length);
+	
+	for (var r = 0; r < rsBlocks.length; r++) {
+
+		var dcCount = rsBlocks[r].dataCount;
+		var ecCount = rsBlocks[r].totalCount - dcCount;
+
+		maxDcCount = Math.max(maxDcCount, dcCount);
+		maxEcCount = Math.max(maxEcCount, ecCount);
+		
+		dcdata[r] = new Array(dcCount);
+		
+		for (var i = 0; i < dcdata[r].length; i++) {
+			dcdata[r][i] = 0xff & buffer.buffer[i + offset];
+		}
+		offset += dcCount;
+		
+		var rsPoly = QRUtil.getErrorCorrectPolynomial(ecCount);
+		var rawPoly = new QRPolynomial(dcdata[r], rsPoly.getLength() - 1);
+
+		var modPoly = rawPoly.mod(rsPoly);
+		ecdata[r] = new Array(rsPoly.getLength() - 1);
+		for (var x = 0; x < ecdata[r].length; x++) {
+            var modIndex = x + modPoly.getLength() - ecdata[r].length;
+			ecdata[r][x] = (modIndex >= 0)? modPoly.get(modIndex) : 0;
+		}
+
+	}
+	
+	var totalCodeCount = 0;
+	for (var y = 0; y < rsBlocks.length; y++) {
+		totalCodeCount += rsBlocks[y].totalCount;
+	}
+
+	var data = new Array(totalCodeCount);
+	var index = 0;
+
+	for (var z = 0; z < maxDcCount; z++) {
+		for (var s = 0; s < rsBlocks.length; s++) {
+			if (z < dcdata[s].length) {
+				data[index++] = dcdata[s][z];
+			}
+		}
+	}
+
+	for (var xx = 0; xx < maxEcCount; xx++) {
+		for (var t = 0; t < rsBlocks.length; t++) {
+			if (xx < ecdata[t].length) {
+				data[index++] = ecdata[t][xx];
+			}
+		}
+	}
+
+	return data;
+
+};
+
+module.exports = QRCode;
+
+}},cache={};function load(id){if(cache[id])return cache[id].exports;let m={exports:{}};cache[id]=m;files[id](m,m.exports,load);return m.exports}const QR=load('./index'),levels=load('./QRErrorCorrectLevel');g.makeQR=function(value){const q=new QR(-1,levels.M);q.addData(value);q.make();return q};g.drawQR=function(canvas,value){const q=g.makeQR(value),n=q.getModuleCount(),scale=5,quiet=4;canvas.width=canvas.height=(n+quiet*2)*scale;const c=canvas.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.fillStyle='#101820';for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(q.isDark(y,x))c.fillRect((x+quiet)*scale,(y+quiet)*scale,scale,scale)};})(globalThis);</script><script>(function(g){
+const rooms=[['CEO','#cbb27a',0,0],['HOD','#9eb9cc',1,0],['Marketing','#7ec2b1',2,0],['HR','#b49ccd',0,1],['Admin','#b5aca1',1,1],['Akaun','#73b5b1',2,1],['Media','#d5a58b',0,2],['Host Live','#d78d91',1,2],['Warehouse','#b0b989',2,2]];
+function Scene(canvas,onSelect){let ctx=canvas.getContext('2d'),angle=0,view=null,focus='Marketing',hits=[],frame=0,visible=true;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;let W,H,S,OX,OY;const shade=(c,f)=>{let n=parseInt(c.slice(1),16);return '#'+[n>>16,(n>>8)&255,n&255].map(v=>Math.round(v*f).toString(16).padStart(2,'0')).join('')};
+function rot(x,y){let a=x-6,b=y-6;return angle===0?[a,b]:angle===1?[-b,a]:angle===2?[-a,-b]:[b,-a]}
+function P(x,y,z=0){let [a,b]=rot(x,y);return [OX+(a-b)*S,OY+(a+b)*S*.5-z*S*.88]}
+function poly(points,fill,stroke){ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1;ctx.stroke()}}
+function box(x,y,z,w,d,h,c){let p=[P(x,y,z),P(x+w,y,z),P(x+w,y+d,z),P(x,y+d,z)],q=[P(x,y,z+h),P(x+w,y,z+h),P(x+w,y+d,z+h),P(x,y+d,z+h)];for(let i=0;i<4;i++){let j=(i+1)%4;if(q[j][0]>q[i][0])poly([p[i],p[j],q[j],q[i]],shade(c,i%2?.65:.8));}poly(q,c,'#101b233b')}
+function text(x,y,t,color,size=12){ctx.fillStyle=color;ctx.font='600 '+size+'px system-ui';ctx.textAlign='center';ctx.fillText(t,x,y)}
+function draw(t){requestAnimationFrame(draw);if(!visible||canvas.hidden||!canvas.offsetWidth)return;let rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);W=rect.width;H=rect.height;if(canvas.width!==Math.round(W*dpr)||canvas.height!==Math.round(H*dpr)){canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);S=Math.min(W/26,H/15.4);OX=W/2;OY=H*.49;hits=[];let list=[];const add=(x,y,fn)=>{let [a,b]=rot(x,y);list.push({d:a+b,fn})};
+box(-.25,-.25,-.45,12.5,12.5,.4,'#506a71');
+for(const [r,c,i,j] of rooms){let x=i*4,y=j*4;poly([P(x+.08,y+.08),P(x+3.92,y+.08),P(x+3.92,y+3.92),P(x+.08,y+3.92)],r===focus?'#d6c6a1':'#a3afb0','#6c7c7d');for(let a=1;a<4;a++){let s=P(x+a,y+.1),e=P(x+a,y+3.9);ctx.strokeStyle='#41576025';ctx.beginPath();ctx.moveTo(...s);ctx.lineTo(...e);ctx.stroke();s=P(x+.1,y+a);e=P(x+3.9,y+a);ctx.beginPath();ctx.moveTo(...s);ctx.lineTo(...e);ctx.stroke()}
+let people=(view?.staff||[]).find(p=>p.role===r), active=!people?.leave&&(people||!view), tick=reduced?0:t/1000, pulse=active?Math.sin(tick*1.8+i+j):0;
+if(r==='Warehouse'){for(let k=0;k<3;k++)for(let l=0;l<2;l++)add(x+.6+k*.85,y+.5+l*.85,()=>box(x+.4+k*.85,y+.4+l*.85,.08,.7,.7,.65+(k+l)%2*.35,'#c49d70'));add(x+2.5,y+2.5,()=>box(x+2,y+2,.08,1.5,.65,.65,'#8a634a'))}
+else if(r==='Host Live'||r==='Media'){add(x+1.2,y+1.3,()=>{box(x+.35,y+.4,.05,2.15,1.2,.65,'#546f78');box(x+.5,y+.55,.7,.58,.45,.55,'#34515e');box(x+1.7,y+.55,.7,.55,.45,.4,'#e9c788');box(x+2.9,y+.75,.05,.25,.25,1.7,'#303f46');box(x+2.6,y+.6,1.65,.8,.55,.45,'#e2edf0')})}
+else{add(x+1.25,y+1.1,()=>{box(x+.4,y+.45,.05,2.2,.85,.7,'#b99366');box(x+.65,y+.65,.76,.7,.15,.65,'#263b47');box(x+1.55,y+.62,.72,.55,.4,.07,'#e3e7d9');box(x+1,y+1.65,.05,.65,.65,.45,'#465e69');box(x+1,y+2.1,.5,.65,.12,.62,'#465e69')})}
+add(x+3.4,y+3.5,()=>{box(x+3.1,y+3.1,.05,.55,.55,.4,'#a28c70');box(x+3.2,y+3.2,.45,.35,.35,.65,'#527c5e')});
+if(active){let px=x+1.4+Math.sin(tick*.7+i+j)*.45,py=y+2.35+Math.cos(tick*.8+i)*.25;add(px,py,()=>{box(px-.13,py-.13,.05,.19,.26,.45,'#263b47');box(px+.09,py-.13,.05,.19,.26,.45,'#263b47');box(px-.2,py-.18,.43,.5,.4,.55,c);box(px-.02,py-.08,1,.23,.23,.33,'#c59675');box(px-.02,py-.08,1.28,.23,.23,.12,'#47382d');if(people?.tasks){let a=P(px,py,1.6+pulse*.08);ctx.fillStyle='#b7ffda';ctx.beginPath();ctx.arc(a[0],a[1],3,0,Math.PI*2);ctx.fill()}})}
+let p=P(x+2,y+2,0);hits.push({r,x:p[0],y:p[1],w:S*2.1,h:S*.9});}
+list.sort((a,b)=>a.d-b.d).forEach(o=>o.fn());for(const h of hits){let p=view?.staff.find(p=>p.role===h.r),cx=h.x,cy=h.y+S*1.15;ctx.font='650 '+Math.max(9,Math.min(12,S*.46))+'px system-ui';let w=ctx.measureText(h.r).width+14;ctx.fillStyle=h.r===focus?'#edc47d':'#14252be8';ctx.beginPath();ctx.roundRect(cx-w/2,cy-11,w,17,5);ctx.fill();text(cx,cy+1,h.r,h.r===focus?'#1b2424':'#f2f5ed',Math.max(9,Math.min(12,S*.46)));if(p?.leave)text(cx,cy+13,'Zz','#f4c77e',9);h.labelY=cy}
+}canvas.addEventListener('click',e=>{let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;let h=hits.map(h=>({...h,dist:Math.hypot(h.x-x,h.labelY-y)})).sort((a,b)=>a.dist-b.dist)[0];if(h&&h.dist<Math.max(45,S*2.5)){focus=h.r;onSelect?.(focus)}});requestAnimationFrame(draw);return {set(v){view=v},rotate(){angle=(angle+1)%4},select(r){focus=r},visible(v){visible=v}}}
+g.DSScene=Scene;
+})(globalThis)
+</script><script>const $=id=>document.getElementById(id),{Company,ROLES,TASK}=DS;
+let budgetChoice='1000';let demoDisplay=false, demoId='demo2';let lang=localStorage.getItem('ds-lang')==='en'?'en':'ms',muted=true,game,view,peer,conn,clients=new Map(),me='display',mode='home',timer=null,guard=0,tab='task',step=0,choice=-1,guide=0,lastEvent=0,selected='Marketing',toastTimer,ac,actionPending=false,qrLink='';
+const L=(ms,en)=>lang==='ms'?ms:en,rm=n=>'RM'+Math.round(n).toLocaleString('en-MY'),el=(tag,t,cls)=>{let e=document.createElement(tag);if(t!==undefined)e.textContent=t;if(cls)e.className=cls;return e};
+const rolesEN={'Akaun':'Finance','HOD':'Department Head','HR':'HR','CEO':'CEO','Marketing':'Marketing','Host Live':'Live Host','Media':'Media','Admin':'Admin','Warehouse':'Warehouse'},rn=r=>lang==='en'?rolesEN[r]||r:r;
+const preview=DSScene($('preview')),office=DSScene($('office'),r=>{selected=r;focus()});const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function code(){return Array.from(crypto.getRandomValues(new Uint8Array(6)),n=>alphabet[n%alphabet.length]).join('')}
+function translate(){document.documentElement.lang=lang;document.querySelectorAll('[data-ms]').forEach(e=>e.textContent=L(e.dataset.ms,e.dataset.en));$('language').textContent=lang==='ms'?'EN':'BM';let r=$('role').value;$('role').replaceChildren(...ROLES.map(x=>new Option(rn(x),x)));if(r)$('role').value=r;render();if($('tutorial').open)showGuide()}
+function beep(){if(muted)return;try{ac??=new (window.AudioContext||window.webkitAudioContext)();ac.resume();let o=ac.createOscillator(),v=ac.createGain();o.connect(v);v.connect(ac.destination);o.frequency.setValueAtTime(650,ac.currentTime);o.frequency.exponentialRampToValueAtTime(1000,ac.currentTime+.1);v.gain.setValueAtTime(.07,ac.currentTime);v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.19);o.start();o.stop(ac.currentTime+.2)}catch{}}
+function toast(msg,fx=true){$('toast').textContent=msg;$('toast').hidden=false;$('toast').classList.remove('pop');void $('toast').offsetWidth;$('toast').classList.add('pop');if(fx)beep();clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2400)}
+function fail(msg){$('status').textContent=msg;['host','join','demo'].forEach(id=>$(id).disabled=false)}
+function enter(m){mode=m;$('home').hidden=m!=='home';$('display').hidden=m!=='display';$('controller').hidden=!['player','demo'].includes(m);preview.visible(m==='home');office.visible(m==='display');$('status').textContent=''}
+function btn(parent,t,fn,cls='',disabled=false){const b=el('button',t,cls);b.onclick=fn;b.disabled=disabled;parent.append(b);return b}
+function sync(){view=game.view(me);render();for(const [id,c] of clients)if(c.open)c.send({type:'state',view:game.view(id)})}
+function hostAction(id,a){let ok=game.act(id,a);if(ok)sync();else if(id===me){actionPending=false;toast(L('Tindakan belum tersedia. Semak bajet, cuti atau tunggu sebentar.','Action unavailable. Check budget, leave or wait a moment.'),false);render()}else clients.get(id)?.send({type:'error',ms:'Tindakan belum tersedia.',en:'Action unavailable.'});return ok}
+function send(a){if(actionPending)return;actionPending=true;if(game){if(hostAction(me,a)){actionPending=false;step=0;choice=-1;render();toast(L('Tindakan berjaya direkodkan','Action recorded'))}}else if(conn?.open){conn.send({type:'action',action:a});setTimeout(()=>{actionPending=false},1500)}else{actionPending=false;toast(L('Sambungan terputus','Connection lost'),false)}}
+function getLink(){let url=new URL(location.href);url.search='';url.hash='';url.searchParams.set('room',view.code);return url.href}
+function ready(){clearTimeout(guard);$('status').textContent=''}
+function startTimer(){clearInterval(timer);timer=setInterval(()=>{if(game?.tick())sync()},7500)}
+function openHost(){if(!window.Peer){fail(L('Rangkaian multiplayer tidak tersedia. Cuba latihan solo.','Multiplayer network unavailable. Try solo practice.'));return}game=new Company(code());me='display';$('host').disabled=$('join').disabled=$('demo').disabled=true;$('status').textContent=L('Membuka bilik…','Opening room…');peer=new Peer('ds02-'+game.code);guard=setTimeout(()=>{if(mode==='home'){peer.destroy();game=null;fail(L('Gagal membuka bilik. Cuba lagi.','Room creation failed. Try again.'))}},15000);peer.on('open',()=>{ready();enter('display');sync();startTimer()});peer.on('error',e=>{if(mode==='home'){clearTimeout(guard);peer.destroy();game=null;fail('Network: '+e.type)}else toast('Network: '+e.type,false)});peer.on('connection',c=>{let admitted=false;c.on('data',d=>{if(!d||typeof d!=='object')return;if(!admitted){if(d.type!=='join'||!game.add(c.peer,d.name,d.role)){c.send({type:'error',ms:'Jawatan penuh atau operasi telah bermula.',en:'Role taken or game already started.'});return}admitted=true;clients.set(c.peer,c);sync()}else if(d.type==='action')hostAction(c.peer,d.action)});c.on('close',()=>{clients.delete(c.peer);let p=game.staff.find(x=>x.id===c.peer);if(p){if(game.running)p.bot=true;else game.staff=game.staff.filter(x=>x.id!==c.peer);game.log(p.role+' terputus',p.role+' disconnected',p.role);sync()}})})}
+function join(){let room=$('code').value.trim().toUpperCase(),name=$('name').value.trim();if(!/^[A-Z0-9]{6}$/.test(room)||!name){fail(L('Masukkan nama dan kod 6 aksara.','Enter a name and a six-character code.'));return}if(!window.Peer){fail(L('Rangkaian tidak tersedia.','Network unavailable.'));return}let role=$('role').value;game=null;$('host').disabled=$('join').disabled=$('demo').disabled=true;$('status').textContent=L('Menyambung…','Connecting…');peer=new Peer();guard=setTimeout(()=>{if(mode==='home'){peer.destroy();fail(L('Sambungan tamat masa.','Connection timed out.'))}},15000);peer.on('open',id=>{me=id;conn=peer.connect('ds02-'+room,{reliable:true,serialization:'json'});conn.on('open',()=>conn.send({type:'join',name,role}));conn.on('data',d=>{if(d.type==='error'){if(mode==='home'){clearTimeout(guard);peer.destroy();fail(L(d.ms,d.en))}else{actionPending=false;toast(L(d.ms,d.en),false);render()}return}if(d.type==='state'){ready();if(mode==='home')enter('player');let before=view?.staff.find(p=>p.id===me)?.tasks;view=d.view;let after=view.staff.find(p=>p.id===me)?.tasks;if(actionPending){actionPending=false;if(after!==before){step=0;choice=-1;toast(L('Tugasan selesai!','Task completed!'))}}render()}});conn.on('close',()=>{if(mode==='player')toast(L('Hos terputus. Muat semula untuk bilik baharu.','Host disconnected. Reload for a new room.'),false)})});peer.on('error',e=>{if(mode==='home'){clearTimeout(guard);peer.destroy();fail('Network: '+e.type)}else toast('Network: '+e.type,false)})}
+function demo(){game=new Company('DEMO');ROLES.forEach((r,i)=>game.add('demo'+i,r,r));game.start();me='demo2';enter('demo');sync();startTimer();tutorial()}
+function metrics(parent,v){parent.replaceChildren();for(const [m,e,n] of [['Jualan','Revenue',v.revenue],['Untung simulasi','Simulated profit',v.revenue-v.cost],['Tunai','Cash',v.cash],['Stok','Stock',v.stock],['Bajet iklan','Ad budget',v.budget]]){let d=el('div',undefined,'metric');d.append(el('small',L(m,e)),el('b',m==='Stok'?String(n):rm(n),n<0?'danger':m==='Jualan'?'pos':''));parent.append(d)}}
+const clock=v=>L('Hari ','Day ')+v.day+' · '+String(Math.floor(v.minute/60)).padStart(2,'0')+':'+String(v.minute%60).padStart(2,'0');
+function focus(){if(!view)return;let p=view.staff.find(p=>p.role===selected);$('focus').replaceChildren(el('b',rn(selected)),el('span',p?(p.name+' · '+(p.leave?L('Cuti','On leave'):p.tasks+' '+L('tugasan selesai','tasks completed'))):L('Jawatan kosong','Vacant position')));office.select(selected)}
+function display(){office.set(view);$('backdemo').hidden=!demoDisplay;$('roomtag').textContent='DS CORPORATION · '+view.code;$('clock').textContent=clock(view);$('runbadge').textContent=view.paused?L('DIJEDA','PAUSED'):view.running?L('BEROPERASI','OPERATING'):L('MENUNGGU','LOBBY');$('runbadge').className='badge'+(!view.running||view.paused?' wait':'');$('pause').hidden=!view.running;$('pause').textContent=view.paused?L('▶ Sambung','▶ Resume'):L('Ⅱ Jeda','Ⅱ Pause');metrics($('metrics'),view);focus();$('roomcode').textContent=view.code;$('start').hidden=view.running;$('lobby').hidden=view.running;let link=getLink();if(qrLink!==link){qrLink=link;try{drawQR($('qr'),link)}catch(e){$('qr').hidden=true;toast(L('QR gagal. Gunakan kod bilik.','QR failed. Use room code.'),false)}}$('team').replaceChildren();$('dept').replaceChildren();for(const role of ROLES){let p=view.staff.find(p=>p.role===role),seat=el('div',undefined,'seat');seat.append(el('b',rn(role)),el('small',p?p.name:L('Kosong','Vacant')));$('team').append(seat);let d=el('div',undefined,'dept'),bar=el('div',undefined,'bar'),i=el('i');i.style.width=Math.min(100,(p?.tasks||0)*14)+'%';bar.append(i);d.append(el('span',rn(role)),el('span',p?.leave?L('Cuti','Leave'):String(p?.tasks||0)),bar);$('dept').append(d)}feed($('publicfeed'))}
+function feed(parent){parent.replaceChildren(...view.feed.slice(0,12).map(f=>el('div',L(f.ms,f.en))))}
+function card(title){let c=el('section',undefined,'panel');if(title)c.append(el('h3',title));$('private').append(c);return c}
+function player(){const p=view.staff.find(p=>p.id===me);if(!p)return;$('person').textContent=p.name;$('avatar').textContent=p.role.slice(0,2).toUpperCase();$('rolename').textContent=rn(p.role);$('worktime').textContent=clock(view)+(p.leave?' · '+L('Cuti','On leave'):'');$('switcher').replaceChildren();if(mode==='demo'){btn($('switcher'),L('▣ Lihat skrin syarikat','▣ View company screen'),()=>{demoId=me;demoDisplay=true;me='display';enter('display');sync()},'wide');let s=el('select');s.setAttribute('aria-label','Switch role');ROLES.forEach((r,i)=>s.add(new Option(L('Uji: ','Test: ')+rn(r),'demo'+i)));s.value=me;s.onchange=()=>{me=s.value;tab='task';step=0;choice=-1;sync()};$('switcher').append(s)}
+$('nav').replaceChildren();for(const [key,icon,ms,en] of [['task','▣','Tugas','Tasks'],['inbox','✉','Kelulusan','Inbox'],['profile','◈','Profil','Profile'],['company','▥','Syarikat','Company']]){const b=btn($('nav'),'',()=>{tab=key;render()},tab===key?'active':'');b.append(el('span',icon),el('small',L(ms,en)));if(key==='inbox'){let n=view.requests.filter(q=>q.stage===p.role).length;if(n)b.append(el('small',String(n)))}}
+$('private').replaceChildren();if(!view.running){let c=card(L('Menunggu hos','Waiting for host'));c.append(el('p',L('Jawatan anda telah disahkan. Hos akan mulakan operasi.','Your role is confirmed. The host will start operations.')));return}
+if(tab==='task'){let t=TASK[p.role],c=card();c.classList.add('taskcard');c.append(el('div',L('TUGASAN ANDA','YOUR ASSIGNMENT'),'taskhead'),el('h2',L(t[0],t[1])),el('p',L(t[2],t[3])));let steps=el('div',undefined,'steps');for(let i=0;i<3;i++){const d=el('div',undefined,'step '+(i===step?'active':i<step?'done':''));d.append(el('span',i<step?'✓':String(i+1),'check'),el('span',[L('Baca tugasan','Read assignment'),L('Pilih tindakan','Choose action'),L('Sahkan tindakan','Confirm action')][i]));steps.append(d)}c.append(steps);if(p.leave||view.paused){c.append(el('p',L('Tugasan ditangguhkan sementara.','Work is temporarily paused.')));return}if(step===0)btn(c,L('Teruskan tugasan →','Continue assignment →'),()=>{step=1;render()},'primary wide');if(step===1){t[4].forEach((a,i)=>btn(c,L(a[0],a[1]),()=>{choice=i;render()},'choice '+(choice===i?'selected':''),p.role==='Marketing'&&i===1&&view.budget<300||p.role==='Warehouse'&&i===1&&view.cash<2200));btn(c,L('Semak pilihan →','Review choice →'),()=>{step=2;render()},'primary wide',choice<0)}if(step===2){c.append(el('p',L(t[4][choice][0],t[4][choice][1])));btn(c,L('✓ Sahkan & laksanakan','✓ Confirm & execute'),()=>send({type:'work',choice}),'primary wide',actionPending);btn(c,L('Ubah pilihan','Change selection'),()=>{step=1;render()},'wide')}if(p.role==='Marketing'){let d=card(L('Bajet kempen','Campaign budget'));d.append(el('p',rm(view.budget)+' · '+L('Bajet tersedia','ad funds available')));let s=el('select');[1000,3000,5000].forEach(n=>s.add(new Option(rm(n),String(n))));s.value=budgetChoice;s.onchange=()=>budgetChoice=s.value;d.append(s);btn(d,L('Mohon bajet','Request budget'),()=>send({type:'budget',amount:Number(s.value)}),'wide',view.requests.some(q=>q.kind==='budget'&&q.stage!=='done'))}}
+if(tab==='inbox'){let c=card(L('Peti kelulusan','Approval inbox'));let requests=view.requests.filter(q=>q.stage===p.role);if(!requests.length)c.append(el('p',L('Tiada permohonan menunggu.','No pending requests.')));for(const q of requests){let d=el('div',undefined,'panel');d.append(el('h3',q.kind==='budget'?L('Bajet pemasaran ','Marketing budget ')+rm(q.amount):L('Cuti sehari','One-day leave')),el('p',view.staff.find(x=>x.id===q.by)?.name||''));btn(d,L('Lulus','Approve'),()=>send({type:'approve',id:q.id}),'primary',actionPending);btn(d,L('Tolak','Reject'),()=>send({type:'reject',id:q.id}),'danger',actionPending);c.append(d)}for(const q of view.requests.filter(q=>q.by===me)){let d=el('p',(q.kind==='budget'?L('Bajet ','Budget ')+rm(q.amount):L('Cuti','Leave'))+' · '+(q.stage==='done'?(q.result==='approved'?L('Diluluskan','Approved'):L('Ditolak','Rejected')):L('Menunggu ','Awaiting ')+rn(q.stage)));c.append(d)}}
+if(tab==='profile'){let c=card(L('Profil pekerja','Employee profile'));c.append(el('p',L('Gaji pokok simulasi','Simulated base salary')+' · '+rm(p.salary)),el('p',L('Tugasan selesai: ','Tasks completed: ')+p.tasks));btn(c,L('Mohon cuti sehari','Request one-day leave'),()=>send({type:'leave'}),'wide',p.leave||view.requests.some(q=>q.kind==='leave'&&q.stage!=='done'));c.append(el('small',L('Cuti dan gaji versi ini ialah simulasi ringkas, bukan payroll rasmi.','Leave and salary are simplified game simulations, not official payroll.')))}
+if(tab==='company'){let c=card(L('Prestasi syarikat','Company performance')),d=el('div',undefined,'metrics');metrics(d,view);c.append(d);let f=card(L('Aktiviti','Activity')),list=el('div',undefined,'feed');feed(list);f.append(list)}
+let a=view.feed[0];if(a&&a.id>lastEvent){lastEvent=a.id;if(a.role===p.role&&a.ms.includes('permohonan'))toast(L(a.ms,a.en));if(view.requests.some(q=>q.stage===p.role))toast(L('Semak peti kelulusan anda','Check your approval inbox'))}}
+function render(){if(!view)return;if(mode==='display')display();else if(['demo','player'].includes(mode))player()}
+const guides=[['Peranan anda penting','Your role matters','Cipta bilik di komputer atau cuba latihan solo. Telefon menerima jawatan dan tugasan sendiri.','Create a room on a computer or try solo practice. Each phone receives its own role and tasks.'],['Ikut tiga langkah','Follow three steps','Baca tugasan, pilih tindakan dan sahkan. Setiap keputusan mengubah syarikat.','Read the assignment, pick an action and confirm. Each decision affects the company.'],['Kerjasama jabatan','Work across departments','Marketing memohon bajet. HOD menyemak, Akaun mengesahkan dan CEO meluluskan. Semak menu Kelulusan.','Marketing requests budget, HOD reviews, Finance verifies and CEO approves. Check Inbox.'],['Pantau kemajuan','Track progress','Skrin utama memaparkan pejabat, jualan, stok dan aktiviti. Pilih jabatan atau putar kamera.','The display shows the office, sales, stock and activity. Select a department or rotate the camera.']];
+function showGuide(){let t=guides[guide];$('guidecount').textContent=(guide+1)+' / '+guides.length;$('guidetitle').textContent=L(t[0],t[1]);$('guidebody').textContent=L(t[2],t[3]);$('guideprogress').style.width=(guide+1)/guides.length*100+'%';$('prevguide').disabled=guide===0;$('nextguide').textContent=guide===guides.length-1?L('Mula bermain','Start playing'):L('Seterusnya →','Next →')}
+function tutorial(){guide=0;showGuide();$('tutorial').showModal()}
+$('backdemo').onclick=()=>{demoDisplay=false;me=demoId;enter('demo');sync()};$('help').onclick=tutorial;$('closeguide').onclick=()=>$('tutorial').close();$('prevguide').onclick=()=>{guide=Math.max(0,guide-1);showGuide()};$('nextguide').onclick=()=>{if(guide===guides.length-1)$('tutorial').close();else{guide++;showGuide()}};$('language').onclick=()=>{lang=lang==='ms'?'en':'ms';localStorage.setItem('ds-lang',lang);translate()};$('sound').onclick=()=>{muted=!muted;$('sound').textContent=muted?'♪':'♫';$('sound').setAttribute('aria-pressed',String(!muted));beep()};$('host').onclick=openHost;$('join').onclick=join;$('demo').onclick=demo;$('start').onclick=()=>{game.start();sync();toast(L('Operasi bermula!','Operations started!'))};$('pause').onclick=()=>{game.paused=!game.paused;sync()};$('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else $('display').requestFullscreen?.().catch(()=>toast(L('Skrin penuh tidak disokong','Fullscreen unavailable'),false))};$('rotate').onclick=()=>office.rotate();$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(getLink());toast(L('Pautan disalin','Link copied'))}catch{prompt(L('Salin pautan ini','Copy this link'),getLink())}};let room=new URLSearchParams(location.search).get('room');if(room){$('code').value=room;$('code').scrollIntoView({block:'center'})}translate();
+</script></body></html>
